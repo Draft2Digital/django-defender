@@ -45,13 +45,13 @@ def get_approx_account_lockouts_from_login_attempts(ip_address=None, username=No
     if (ip_address and username and config.LOCKOUT_BY_IP_USERNAME \
         and not config.DISABLE_IP_LOCKOUT and not config.DISABLE_USERNAME_LOCKOUT
     ):
-        q = q & Q(ip_address=ip_address) & Q(username=username)
+        q = q & Q(ip_address=ip_address) & Q(username__iexact=username)
     elif ip_address and not config.DISABLE_IP_LOCKOUT:
         failure_limit = config.IP_FAILURE_LIMIT
         q = q & Q(ip_address=ip_address)
     elif username and not config.DISABLE_USERNAME_LOCKOUT:
         failure_limit = config.USERNAME_FAILURE_LIMIT
-        q = q & Q(username=username)
+        q = q & Q(username__iexact=username)
     else:
         # If we've made it this far and didn't hit one of the other if or elif
         # conditions, we're in an inappropriate context.
