@@ -1213,3 +1213,78 @@ class TestRedisConnection(TestCase):
 
         # clean up
         connection.acl_deluser('myname')
+
+
+class AccessAttemptAdminSearchTest(TestCase):
+    """ The admin search matches whole IPs and usernames, so it can use an index """
+
+    def setUp(self):
+        from django.contrib import admin
+        from .admin import AccessAttemptAdmin
+
+        self.model_admin = AccessAttemptAdmin(AccessAttempt, admin.site)
+        for username, ip_address in [
+            ("Someone@Example.com", "1.2.3.4"),
+            ("someone.else@example.com", "1.2.3.45"),
+            ("other@example.com", "2001:db8::1"),
+        ]:
+            AccessAttempt.objects.create(
+                username=username, ip_address=ip_address, user_agent="test",
+                http_accept="", path_info="/admin/login/",
+            )
+
+    def search(self, search_term):
+        queryset, may_have_duplicates = self.model_admin.get_search_results(
+            None, AccessAttempt.objects.all(), search_term
+        )
+        self.assertFalse(may_have_duplicates)
+        return sorted(queryset.values_list("username", flat=True))
+
+    def test_whole_ip_address(self):
+        self.assertEqual(["Someone@Example.com"], self.search(" 1.2.3.4 "))
+
+    def test_ipv6_address_in_another_form(self):
+        self.assertEqual(["other@example.com"], self.search("2001:0db8:0:0::1"))
+
+    def test_username_in_any_case(self):
+        self.assertEqual(["Someone@Example.com"], self.search("someone@example.COM"))
+
+    def test_no_partial_matches(self):
+        self.assertEqual([], self.search("1.2.3"))
+        self.assertEqual([], self.search("someone"))
+
+    def test_blank_search_returns_everything(self):
+        self.assertEqual(3, len(self.search("  ")))
+
+    def test_indexes_match_the_migrations(self):
+        from io import StringIO
+        from django.core.management import call_command
+
+        # Fails if models.py has indexes the migrations don't.
+        call_command("makemigrations", "defender", "--check", "--dry-run", stdout=StringIO())
+
+
+class ApproxLockoutCountUsernameCaseTest(TestCase):
+    """ Stored attempts count for a username in any case, like the Redis keys """
+
+    def setUp(self):
+        for username in ["Someone@Example.com", "someone@example.com", "SOMEONE@EXAMPLE.COM", "other@example.com"]:
+            AccessAttempt.objects.create(
+                username=username, ip_address="1.2.3.4", user_agent="test",
+                http_accept="", path_info="/admin/login/",
+            )
+
+    @patch("defender.config.DISABLE_USERNAME_LOCKOUT", False)
+    @patch("defender.config.DISABLE_IP_LOCKOUT", True)
+    @patch("defender.config.USERNAME_FAILURE_LIMIT", 1)
+    def test_username(self):
+        self.assertEqual(3, get_approx_account_lockouts_from_login_attempts(username="someone@example.com"))
+
+    @patch("defender.config.LOCKOUT_BY_IP_USERNAME", True)
+    @patch("defender.config.DISABLE_USERNAME_LOCKOUT", False)
+    @patch("defender.config.DISABLE_IP_LOCKOUT", False)
+    @patch("defender.config.FAILURE_LIMIT", 1)
+    def test_ip_and_username(self):
+        self.assertEqual(
+            3, get_approx_account_lockouts_from_login_attempts(ip_address="1.2.3.4", username="someone@example.com")
+        )
